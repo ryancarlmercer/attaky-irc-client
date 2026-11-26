@@ -9,7 +9,9 @@ from the SD card like any other `.bin`.
 
 - Connects over TLS (port 6697, certificates checked against Espressif's built-in CA bundle) or plain text (6667), with auto-reconnect and rejoin
 - Touch menus: settings, saved servers, a window list, the people in a channel, and a channel browser
-- Optional chat logs on the SD card, hiding of join/part/quit lines, and screen dimming when idle
+- Optional chat logs on the SD card (readable on the deck), hiding of join/part/quit lines, and screen dimming when idle
+- A "new messages" line where you left off, an ignore list, quick replies, and alerts with an optional beep
+- Battery warnings at 15% and 5%
 - Separate windows for the status log, each channel, and each private message
 - Nick colours, highlights when your nick is mentioned, and the RGB LED lights blue on a highlight or PM
 - Tab completes nicks, Alt+I/K steps through input history, and you can edit at the cursor
@@ -17,6 +19,11 @@ from the SD card like any other `.bin`.
 - NickServ IDENTIFY, CTCP ACTION/VERSION/PING/TIME
 - Timestamps from NTP, and the battery % from the MAX17048 fuel gauge
 - An on-device setup wizard that scans for WiFi, or settings loaded from `irc.cfg` on the SD card
+
+## Download
+
+Get `DeckIRC.bin` from the [latest release](../../releases/latest). GitHub Actions also builds
+it on every push: open the newest run under **Actions** and download the `DeckIRC` artifact.
 
 ## Build
 
@@ -53,7 +60,8 @@ Tap anywhere on the screen, press Fn+MIC, or type `/menu`. Every item also works
 the D-pad and SELECT (D-pad right also opens an item). To go back, tap the title bar or
 the Back button at the bottom, or press D-pad left or LAG. If taps land in the wrong place,
 run **Calibrate touchscreen** again and tap the exact centre of each cross.
-Tap the **top bar** of the chat screen (or type `/windows`) for the window list instead.
+Tap the **top bar** of the chat screen (or type `/windows`) for the window list instead,
+and tap the **input line** (or type `/quick`) for quick replies.
 
 - **Server**: pick a network (Undernet, Libera.Chat, OFTC, EFnet, DALnet, Rizon, IRCnet,
   QuakeNet) or type any hostname.
@@ -68,11 +76,26 @@ Tap the **top bar** of the chat screen (or type `/windows`) for the window list 
   Also `/list [text]`.
 - **Windows and people**: switch windows, close one, or see who's in the channel. Tap a
   name to start a private chat, put the name in your message, or whois them.
+- **Quick replies**: saved messages you can send with one tap. Up to 12; they can be
+  commands too, e.g. `/away lunch`.
 - **Join/part/quit lines**: show or hide them.
+- **Ignored people**: hide messages, notices, invites and joins from chosen nicks. You can
+  also ignore someone from the people list, or with `/ignore nick` and `/unignore nick`.
+- **Alerts**: choose what wakes the screen, lights the blue LED and beeps: highlights and
+  private messages (default), every message, or nothing.
+- **Alert sound**: off, quiet or loud, through the Media I/O speaker. Ordinary messages beep
+  at most every 15 seconds.
 - **Log chats to SD card**: writes `/irclogs/<server>/<channel>_<date>.log`. Lines are
   saved every 15 seconds, and before `/exit` or `/reboot`.
+- **Read saved logs**: pick a server and a day, and read it on the deck (newest lines first;
+  tap the top half for older lines, the bottom half for newer). Also `/logs`.
 - **Screen**: dim after a while and then switch the backlight off. Any key or tap wakes
   it (that key isn't typed); highlights and private messages wake it too.
+
+When you come back to a window, a **new messages** line marks where you stopped reading.
+
+The battery level shows in the top bar (`+` while charging). DeckIRC warns at 15% and 5%,
+and below 15% the screen dims twice as soon.
 - **Reconnect now**, **Disconnect**, **Calibrate touchscreen**, **Full setup**,
   **Exit to Launcher**.
 
@@ -152,3 +175,7 @@ nickserv_password channels tz brightness`.
   (SCL) and IO2 (SDA). The keyboard is two AW9523 chips at 0x5A/0x5B, with rows on
   P10-P14 and columns on P00-P04. Buttons and the LED are on the AW9523 at 0x59, the fuel
   gauge is at 0x36, and the SD card uses SPI on IO5/6/7/8.
+
+## License
+
+Public domain ([The Unlicense](LICENSE)): do whatever you like with it.

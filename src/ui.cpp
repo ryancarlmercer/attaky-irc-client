@@ -158,8 +158,16 @@ static int rowsOf(const Line &L) {
   return wrapLine(L, s, MAX_SEGS);
 }
 
+// Index of the first unread line, or -1. Only shown when some already-read lines are
+// still in the scrollback above it (otherwise the marker would just sit at the top).
+static int unreadIndex(const Window *w) {
+  uint32_t base = w->total - w->lines.size();
+  if (w->readUpTo >= w->total || w->readUpTo <= base) return -1;
+  return w->readUpTo - base;
+}
+
 static int totalRows(Window *w) {
-  int r = 0;
+  int r = unreadIndex(w) >= 0 ? 1 : 0;
   for (auto &L : w->lines) r += L.rows;
   return r;
 }
@@ -222,6 +230,7 @@ void winClose(int w) {
 
 void winSwitch(int w) {
   if (w < 0 || w >= (int)windows.size()) return;
+  if (curWin < (int)windows.size()) windows[curWin]->readUpTo = windows[curWin]->total;   // leaving
   curWin = w;
   windows[w]->activity = 0;
   tabIndex = -1;
@@ -251,6 +260,7 @@ void winAdd(int w, const String &prefix, const String &body, uint16_t preColor,
   L.rows = rowsOf(L);
 
   W->lines.push_back(L);
+  W->total++;
   if (W->scroll > 0) W->scroll += L.rows;  // keep the view still while reading back
   while ((int)W->lines.size() > MAX_LINES_PER_WIN) {
     freeLine(W->lines.front());
@@ -264,7 +274,7 @@ void winAdd(int w, const String &prefix, const String &body, uint16_t preColor,
     W->activity = activity;
     dTop = true;
   }
-  if (activity >= 3) powerWake();                  // highlight / PM lights the screen
+  alertEvent(activity);                            // wake / beep per the alert settings
   if (W->type != WIN_STATUS) logLine(W->name, pre + txt);
   DLOG("[%s] %s\n", W->name.c_str(), all.c_str());
 }
@@ -319,20 +329,35 @@ static void drawMsgs() {
   static RowRef rows[MSG_ROWS];
   int filled = 0;
   int skip = W->scroll;
+  int mark = unreadIndex(W);
   Seg segs[MAX_SEGS];
   for (int i = (int)W->lines.size() - 1; i >= 0 && filled < MSG_ROWS; --i) {
     const Line &L = W->lines[i];
-    if (skip >= L.rows) { skip -= L.rows; continue; }   // whole line is below the view
-    int n = wrapLine(L, segs, MAX_SEGS);
-    for (int j = n - 1; j >= 0 && filled < MSG_ROWS; --j) {
-      if (skip > 0) { skip--; continue; }
-      rows[filled++] = {&L, segs[j]};
+    if (skip >= L.rows) {
+      skip -= L.rows;   // whole line is below the view
+    } else {
+      int n = wrapLine(L, segs, MAX_SEGS);
+      for (int j = n - 1; j >= 0 && filled < MSG_ROWS; --j) {
+        if (skip > 0) { skip--; continue; }
+        rows[filled++] = {&L, segs[j]};
+      }
+    }
+    if (i == mark && filled < MSG_ROWS) {   // "new messages" row above the first unread line
+      if (skip > 0) skip--;
+      else rows[filled++] = {nullptr, {0, 0, false}};
     }
   }
   for (int r = 0; r < MSG_ROWS; r++) {
     int y = MSG_Y + (MSG_ROWS - 1 - r) * LH;
-    if (r < filled) drawRow(rows[r].L, rows[r].s, y);
-    else tft.fillRect(0, y, SW, LH, C_BG);
+    if (r < filled && rows[r].L) {
+      drawRow(rows[r].L, rows[r].s, y);
+    } else if (r < filled) {
+      tft.fillRect(0, y, SW, LH, C_BG);
+      tft.drawFastHLine(0, y + 4, SW, C_NOTICE);
+      drawText(" new messages ", SW / 2 - 7 * CW, y, C_NOTICE, C_BG);
+    } else {
+      tft.fillRect(0, y, SW, LH, C_BG);
+    }
   }
 }
 
@@ -350,7 +375,10 @@ static void drawTop() {
   }
   if (W->scroll > 0) parts.push_back({"SCRL", C_NOTICE});
   int bat = hwBatteryPercent();
-  if (bat >= 0) parts.push_back({String(bat) + "%", bat <= 15 ? C_ERROR : C_DIM});
+  if (bat >= 0) {
+    bool chg = hwBatteryCharging();
+    parts.push_back({String(bat) + (chg ? "%+" : "%"), (bat <= 15 && !chg) ? C_ERROR : C_DIM});
+  }
   String ts = timestamp();
   ts.trim();
   if (ts.length()) parts.push_back({ts, C_DIM});
@@ -381,8 +409,9 @@ static void drawTop() {
   }
   if (x < SW) tft.fillRect(x, 2, SW - x, 8, C_BAR);
 
+  uint8_t need = cfg.alertLevel == 0 ? 3 : cfg.alertLevel == 1 ? 2 : 255;
   bool alert = false;
-  for (auto *w : windows) if (w->activity >= 3) alert = true;
+  for (auto *w : windows) if (w->activity >= need) alert = true;
   hwSetLed(false, false, alert);
 }
 
@@ -822,4 +851,77 @@ bool uiTouchCalibrate() {
   delay(700);
   uiMarkAll();
   return true;
+}
+
+// ------------------------------------------------------------ text viewer (saved logs)
+// Shows a text buffer word-wrapped, starting at the end (newest lines).
+void uiTextViewer(const String &title, const char *buf, size_t len) {
+  std::vector<uint32_t> rows;   // packed: start offset << 8 | length
+  size_t i = 0;
+  while (i < len) {
+    size_t e = i;
+    while (e < len && buf[e] != '\n' && e - i < (size_t)COLS) e++;
+    if (e - i == (size_t)COLS && e < len && buf[e] != '\n') {   // wrap at a space
+      size_t b = e;
+      while (b > i && buf[b] != ' ') b--;
+      if (b > i + COLS / 3) e = b;
+    }
+    rows.push_back(((uint32_t)i << 8) | (uint32_t)(e - i));
+    i = e;
+    if (i < len && (buf[i] == '\n' || buf[i] == ' ')) i++;
+  }
+  const int vis = (TAP_FOOTER - LIST_TOP) / LH;
+  const int maxTop = (int)rows.size() > vis ? (int)rows.size() - vis : 0;
+  int top = maxTop;
+  bool dirty = true;
+  modalHeader(title);
+  drawButton("Older", SW / 6);
+  drawButton("Back", SW / 2);
+  drawButton("Newer", SW * 5 / 6);
+  while (true) {
+    hwPoll();
+    int tx, ty, k;
+    int move = 0;
+    if (hwTouchTap(tx, ty)) {
+      if (ty < TAP_HEADER) break;
+      if (ty >= TAP_FOOTER) {
+        if (tx >= SW / 3 && tx <= SW * 2 / 3) break;
+        move = tx < SW / 3 ? -(vis - 1) : vis - 1;
+      } else {
+        move = ty < (LIST_TOP + TAP_FOOTER) / 2 ? -(vis - 1) : vis - 1;   // top half older, bottom newer
+      }
+    }
+    while ((k = hwGetKey())) {
+      if (k == K_ESC || k == K_PREVWIN || k == K_ENTER) { uiMarkAll(); return; }
+      if (k == K_SCROLL_UP || k == K_HIST_UP) move -= 3;
+      else if (k == K_SCROLL_DN || k == K_HIST_DN) move += 3;
+      else if (k == K_PGUP) move -= vis - 1;
+      else if (k == K_PGDN) move += vis - 1;
+    }
+    if (move) {
+      top += move;
+      if (top < 0) top = 0;
+      if (top > maxTop) top = maxTop;
+      dirty = true;
+    }
+    if (dirty) {
+      dirty = false;
+      char line[COLS + 1];
+      for (int r = 0; r < vis; r++) {
+        int idx = top + r;
+        int y = LIST_TOP + r * LH;
+        int n = 0;
+        if (idx < (int)rows.size()) {
+          uint32_t start = rows[idx] >> 8;
+          n = rows[idx] & 0xFF;
+          memcpy(line, buf + start, n);
+        }
+        while (n < COLS) line[n++] = ' ';
+        line[COLS] = 0;
+        drawText(line, 0, y, C_TEXT, C_BG);
+      }
+    }
+    delay(5);
+  }
+  uiMarkAll();
 }

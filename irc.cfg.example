@@ -36,3 +36,10 @@ log=no
 # screen when idle: 0 never, 1 dim 30s/off 2min, 2 dim 1min/off 5min,
 # 3 dim 2min/off 10min, 4 dim 5min/never off
 dim=2
+
+# alerts: 0 highlights + private messages, 1 every message, 2 off
+alert=0
+# alert sound on the Media I/O speaker: 0 off, 1 quiet, 2 loud
+sound=1
+# comma separated nicks to ignore
+ignore=

@@ -8,6 +8,7 @@
 #include <Wire.h>
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
+#include <ESP_I2S.h>
 
 static const int PIN_SDA = 2, PIN_SCL = 1, PIN_BL = 14;
 static const int PIN_BOOT = 38;   // 9th onboard key (BOOT), direct GPIO, active-low
@@ -422,20 +423,75 @@ void hwSetLed(bool r, bool g, bool b) {
   awWrite(AW_BTN, 0x03, v);
 }
 
+static int batCached = -1;
+static bool batCharging = false;
+
+static bool fuelRead16(uint8_t reg, uint16_t &v) {
+  Wire.beginTransmission(FUEL);
+  Wire.write(reg);
+  if (Wire.endTransmission() != 0) return false;
+  if (Wire.requestFrom((int)FUEL, 2) != 2) return false;
+  v = (uint16_t)Wire.read() << 8;
+  v |= Wire.read();
+  return true;
+}
+
 int hwBatteryPercent() {
   if (!fuelOk) return -1;
-  static int cached = -1;
   static uint32_t at = 0;
-  if (cached >= 0 && millis() - at < 30000) return cached;   // charge level changes slowly
+  if (batCached >= 0 && millis() - at < 30000) return batCached;   // charge level changes slowly
   at = millis();
-  Wire.beginTransmission(FUEL);
-  Wire.write(0x04);   // SOC register
-  if (Wire.endTransmission() != 0) return -1;
-  if (Wire.requestFrom((int)FUEL, 2) != 2) return -1;
-  uint8_t hi = Wire.read();
-  Wire.read();
-  cached = hi > 100 ? 100 : hi;
-  return cached;
+  uint16_t soc, crate;
+  if (!fuelRead16(0x04, soc)) return -1;      // SOC: high byte = percent
+  batCached = (soc >> 8) > 100 ? 100 : (soc >> 8);
+  // CRATE (0x16): signed, 0.208 %/hour per LSB; positive = charging
+  if (fuelRead16(0x16, crate)) batCharging = (int16_t)crate > 4;
+  return batCached;
+}
+
+bool hwBatteryCharging() {
+  hwBatteryPercent();
+  return batCharging;
+}
+
+// ------------------------------------------------------------ speaker
+// Media I/O: NS4168 I2S amplifier. BCLK IO17, data IO18, LRCLK IO21.
+// The I2S channel is only running while a beep plays.
+void hwBeep(uint8_t volume) {
+  if (!volume) return;
+  static I2SClass spk;
+  static bool failed = false;
+  if (failed) return;
+  const int RATE = 16000;
+  spk.setPins(17, 21, 18);
+  if (!spk.begin(I2S_MODE_STD, RATE, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO)) {
+    failed = true;   // no Media I/O module (or pins busy): stay silent from now on
+    return;
+  }
+  const float amp = volume >= 2 ? 9000.0f : 2500.0f;
+  struct Tone { float hz; int ms; };
+  static const Tone tones[] = {{1320, 70}, {0, 25}, {1760, 90}, {0, 60}};   // last = silent tail
+  int16_t buf[160];
+  for (auto &t : tones) {
+    int n = RATE * t.ms / 1000;
+    float ph = 0, step = 2.0f * PI * t.hz / RATE;
+    for (int done = 0; done < n;) {
+      int c = min(n - done, 160);
+      for (int i = 0; i < c; i++) {
+        float env = 1.0f;                       // short fade in/out avoids clicks
+        int k = done + i;
+        if (k < 80) env = k / 80.0f;
+        else if (n - k < 80) env = (n - k) / 80.0f;
+        buf[i] = t.hz > 0 ? (int16_t)(sinf(ph) * amp * env) : 0;
+        ph += step;
+        if (ph > 2.0f * PI) ph -= 2.0f * PI;
+      }
+      spk.write((const uint8_t *)buf, c * sizeof(int16_t));
+      done += c;
+    }
+  }
+  delay(40);   // let the DMA play out the tail
+  spk.end();
 }
 
 void hwBacklight(uint8_t level) {

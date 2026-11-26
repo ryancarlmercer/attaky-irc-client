@@ -4,7 +4,7 @@
 #include <vector>
 #include <deque>
 
-#define DECKIRC_VERSION "1.0.0"
+#define DECKIRC_VERSION "1.1.0"
 
 // Serial logging is compiled out unless built with -DDECKIRC_DEBUG
 #ifdef DECKIRC_DEBUG
@@ -32,7 +32,9 @@ int  hwGetKey();               // 0 if none
 uint8_t hwModifiers();         // bit0 shift, bit1 fn, bit2 alt (held or one-shot)
 bool hwKeyboardPresent();
 void hwSetLed(bool r, bool g, bool b);
-int  hwBatteryPercent();       // -1 if no fuel gauge
+int  hwBatteryPercent();       // -1 if no fuel gauge (cached 30 s)
+bool hwBatteryCharging();      // true while the charge rate is positive
+void hwBeep(uint8_t volume);   // short two-tone alert on the Media I/O speaker (1 quiet, 2 loud)
 void hwBacklight(uint8_t level);
 String hwExitToLauncher();     // reboots into the Launcher; returns an error text if it can't
 String hwAppPartitions();      // app partition list (for diagnostics)
@@ -61,6 +63,10 @@ struct Settings {
   bool hideJoins = false;      // hide join / part / quit lines
   bool logSd = false;          // write channel and query logs to the SD card
   uint8_t dimMode = 2;         // index into DIM_MODES (screen dimming when idle)
+  uint8_t alertLevel = 0;      // what wakes the screen / lights the LED / beeps:
+                               // 0 highlights + PMs, 1 every message, 2 nothing
+  uint8_t alertSound = 1;      // 0 off, 1 quiet, 2 loud
+  String ignores;              // comma separated nicks, lower case
   // touch calibration: screen x from raw axis (tSwap ? y : x), linear tx0 -> 0, tx1 -> 319
   bool tCal = false;
   bool tSwap = true;
@@ -91,11 +97,22 @@ struct DimMode { const char *label; uint16_t dimSecs, offSecs; };
 extern const DimMode DIM_MODES[];
 extern const int DIM_MODE_COUNT;
 void powerWake();                // any activity: restore the backlight (main.cpp)
+void alertEvent(uint8_t activity); // a message arrived: wake / beep per the alert settings
+
+// ignore list and quick replies (config.cpp)
+bool isIgnored(const String &nick);
+bool setIgnored(const String &nick, bool on);   // returns true if the list changed
+std::vector<String> ignoreList();
+std::vector<String> quickLoad();
+void quickSave(const std::vector<String> &list);
 
 // menu.cpp
 void menuRun();                  // touch / button settings menu
 void windowPicker();             // window list (+ people in this channel)
 void showListResults();          // channel browser results, after /list finishes
+void quickReplies();             // pick a saved message to send (tap the input line)
+void logBrowser();               // read saved logs on the SD card
+void ignoreMenu();               // see / remove ignored people
 
 // storage.cpp: SD card + logging
 bool sdMount();                  // mounts once; true if a card is usable
@@ -116,6 +133,8 @@ struct Line {
 };
 
 struct Window {
+  uint32_t total = 0;      // lines ever added (for the unread marker)
+  uint32_t readUpTo = 0;   // 'total' when you last left this window
   String name;
   WinType type;
   String topic;
@@ -165,6 +184,7 @@ void uiSetConnState(const String &s);
 bool uiPrompt(const String &title, const String &help, String &value, bool mask);
 int  uiPickList(const String &title, const std::vector<String> &items, int start = 0);
 bool uiTouchCalibrate();
+void uiTextViewer(const String &title, const char *buf, size_t len);
 
 // ---------------------------------------------------------------- irc.cpp
 void ircBegin();

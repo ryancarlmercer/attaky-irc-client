@@ -29,15 +29,53 @@ void powerWake() {
   setPower(0);
 }
 
+static bool lowBattery = false;   // <= 15% and not charging: dim twice as soon
+
 static void powerTick() {
   const DimMode &m = DIM_MODES[cfg.dimMode];
   uint32_t last = hwLastInput();
   if ((int32_t)(lastWake - last) > 0) last = lastWake;
   uint32_t idle = (millis() - last) / 1000;
+  if (lowBattery) idle *= 2;
   uint8_t want = 0;
   if (m.offSecs && idle >= m.offSecs) want = 2;
   else if (m.dimSecs && idle >= m.dimSecs) want = 1;
   setPower(want);
+}
+
+// ------------------------------------------------------------ alerts
+void alertEvent(uint8_t activity) {
+  uint8_t need = cfg.alertLevel == 0 ? 3 : cfg.alertLevel == 1 ? 2 : 255;
+  if (activity < need) return;
+  powerWake();
+  static uint32_t lastBeep = 0;
+  uint32_t gap = activity >= 3 ? 3000 : 15000;   // ordinary messages beep at most every 15 s
+  if (cfg.alertSound && (lastBeep == 0 || millis() - lastBeep > gap)) {
+    lastBeep = millis();
+    hwBeep(cfg.alertSound);
+  }
+}
+
+// ------------------------------------------------------------ battery warnings
+static void batteryTick() {
+  static uint32_t lastCheck = 0;
+  static uint8_t warned = 0;   // 15 or 5 once warned at that level
+  if (millis() - lastCheck < 30000 && lastCheck) return;
+  lastCheck = millis();
+  int pct = hwBatteryPercent();
+  if (pct < 0) return;
+  bool chg = hwBatteryCharging();
+  lowBattery = pct <= 15 && !chg;
+  if (chg || pct > 20) { warned = 0; return; }
+  uint8_t level = pct <= 5 ? 5 : pct <= 15 ? 15 : 0;
+  if (!level || (warned && warned <= level)) return;
+  warned = level;
+  String msg = "Battery at " + String(pct) + "%" +
+               (level == 5 ? " - plug in soon, the deck will switch off." : " - the screen now dims sooner.");
+  statusMsg(msg, C_ERROR);
+  if (curWin != 0) curMsg(msg, C_ERROR);
+  powerWake();
+  hwBeep(cfg.alertSound ? cfg.alertSound : 1);
 }
 
 void setup() {
@@ -75,7 +113,8 @@ void setup() {
   uiMarkAll();
   statusMsg("DeckIRC " DECKIRC_VERSION " - type /help for commands", C_EVENT);
   if (imported) statusMsg(sdMsg, C_EVENT);
-  statusMsg("Tap the screen (or Fn+MIC) for the menu. Tap the top bar to switch windows.", C_NOTICE);
+  statusMsg("Tap the screen (or Fn+MIC) for the menu. Tap the top bar for windows, the input "
+            "line for quick replies.", C_NOTICE);
   ircBegin();
 }
 
@@ -94,9 +133,11 @@ void loop() {
     else uiHandleKey(k);
   }
   if (hwTouchTap(tx, ty)) {
-    if (ty < 16) windowPicker();   // top bar: switch window / people
+    if (ty < 16) windowPicker();          // top bar: switch window / people
+    else if (ty >= 214) quickReplies();   // input line: saved messages
     else menuRun();
   }
+  batteryTick();
   if (ircListDone()) showListResults();
   logFlush(false);
 

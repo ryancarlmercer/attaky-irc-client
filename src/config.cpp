@@ -29,6 +29,9 @@ void cfgLoad() {
   cfg.logSd = prefs.getBool("logsd", cfg.logSd);
   cfg.dimMode = prefs.getUChar("dim", cfg.dimMode);
   if (cfg.dimMode >= DIM_MODE_COUNT) cfg.dimMode = 2;
+  cfg.alertLevel = prefs.getUChar("alert", cfg.alertLevel) % 3;
+  cfg.alertSound = prefs.getUChar("sound", cfg.alertSound) % 3;
+  cfg.ignores = prefs.getString("ign", cfg.ignores);
   cfg.tCal = prefs.getBool("tcal", cfg.tCal);
   cfg.tSwap = prefs.getBool("tsw", cfg.tSwap);
   cfg.tx0 = prefs.getShort("tx0", cfg.tx0);
@@ -57,6 +60,9 @@ void cfgSave() {
   prefs.putBool("hidej", cfg.hideJoins);
   prefs.putBool("logsd", cfg.logSd);
   prefs.putUChar("dim", cfg.dimMode);
+  prefs.putUChar("alert", cfg.alertLevel);
+  prefs.putUChar("sound", cfg.alertSound);
+  prefs.putString("ign", cfg.ignores);
   prefs.putBool("tcal", cfg.tCal);
   prefs.putBool("tsw", cfg.tSwap);
   prefs.putShort("tx0", cfg.tx0);
@@ -98,6 +104,16 @@ bool cfgSet(const String &keyIn, const String &val) {
   else if (k == "dim" || k == "screen_dim") {
     int d = val.toInt();
     if (d >= 0 && d < DIM_MODE_COUNT) cfg.dimMode = d;
+  } else if (k == "alert" || k == "alerts") {
+    int a = val.toInt();
+    if (a >= 0 && a <= 2) cfg.alertLevel = a;
+  } else if (k == "sound" || k == "beep") {
+    int a = val.toInt();
+    if (a >= 0 && a <= 2) cfg.alertSound = a;
+  } else if (k == "ignore" || k == "ignores") {
+    cfg.ignores = val;
+    cfg.ignores.toLowerCase();
+    cfg.ignores.replace(" ", "");
   } else if (k == "brightness" || k == "bright") {
     int b = val.toInt();
     cfg.brightness = b < 10 ? 10 : (b > 255 ? 255 : b);
@@ -124,7 +140,9 @@ String cfgDump() {
   s += "tls_verify=" + String(cfg.tlsVerify ? "yes" : "no") + "\n";
   s += "hide_joins=" + String(cfg.hideJoins ? "yes" : "no") + "\n";
   s += "log=" + String(cfg.logSd ? "yes" : "no") + "\n";
-  s += "dim=" + String(cfg.dimMode) + " (" + DIM_MODES[cfg.dimMode].label + ")";
+  s += "dim=" + String(cfg.dimMode) + " (" + DIM_MODES[cfg.dimMode].label + ")\n";
+  s += "alert=" + String(cfg.alertLevel) + "  sound=" + String(cfg.alertSound) + "\n";
+  s += "ignore=" + cfg.ignores;
   return s;
 }
 
@@ -204,6 +222,81 @@ void profSave(const std::vector<Profile> &list) {
       prefs.remove(key.c_str());
     }
   }
+  prefs.end();
+}
+
+// ------------------------------------------------------------ ignore list
+std::vector<String> ignoreList() {
+  std::vector<String> out;
+  int st = 0;
+  const String &l = cfg.ignores;
+  while (st < (int)l.length()) {
+    int e = l.indexOf(',', st);
+    if (e < 0) e = l.length();
+    if (e > st) out.push_back(l.substring(st, e));
+    st = e + 1;
+  }
+  return out;
+}
+
+bool isIgnored(const String &nick) {
+  if (!cfg.ignores.length() || !nick.length()) return false;
+  String n = nick;
+  n.toLowerCase();
+  for (auto &x : ignoreList())
+    if (x == n) return true;
+  return false;
+}
+
+bool setIgnored(const String &nick, bool on) {
+  String n = nick;
+  n.toLowerCase();
+  n.trim();
+  if (!n.length() || isIgnored(n) == on) return false;
+  std::vector<String> l = ignoreList();
+  if (on) {
+    l.push_back(n);
+  } else {
+    for (size_t i = 0; i < l.size(); i++)
+      if (l[i] == n) { l.erase(l.begin() + i); break; }
+  }
+  cfg.ignores = "";
+  for (auto &x : l) cfg.ignores += (cfg.ignores.length() ? "," : "") + x;
+  cfgSave();
+  return true;
+}
+
+// ------------------------------------------------------------ quick replies
+static const char *QUICK_DEFAULTS[] = {"brb", "back", "lol", "ok", "thanks!", "gotta go, bye all"};
+
+std::vector<String> quickLoad() {
+  std::vector<String> out;
+  prefs.begin("deckirc", true);
+  bool has = prefs.isKey("quick");
+  String raw = prefs.getString("quick", "");
+  prefs.end();
+  if (!has) {
+    for (auto *q : QUICK_DEFAULTS) out.push_back(q);
+    return out;
+  }
+  int st = 0;
+  while (st < (int)raw.length()) {
+    int e = raw.indexOf(SEP, st);
+    if (e < 0) e = raw.length();
+    if (e > st) out.push_back(raw.substring(st, e));
+    st = e + 1;
+  }
+  return out;
+}
+
+void quickSave(const std::vector<String> &list) {
+  String raw;
+  for (size_t i = 0; i < list.size() && i < 12; i++) {
+    if (i) raw += SEP;
+    raw += list[i];
+  }
+  prefs.begin("deckirc", false);
+  prefs.putString("quick", raw);
   prefs.end();
 }
 

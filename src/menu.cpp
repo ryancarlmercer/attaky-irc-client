@@ -3,6 +3,7 @@
 // Every item works by touch, by D-pad + SELECT, or by keyboard arrows + Enter.
 #include "app.h"
 #include <algorithm>
+#include <SD.h>
 
 // printable ASCII only (topics can carry colour codes and UTF-8)
 static String plain(const String &in, int maxLen) {
@@ -43,11 +44,155 @@ static void peoplePicker(int w) {
     if (p < 0) return;
     sel = p;
     const String n = nicks[p];
+    bool ign = isIgnored(n);
     int a = uiPickList(n, {"Private chat with " + n, "Put \"" + n + "\" in my message", "Who is this? (whois)",
+                           ign ? "Stop ignoring " + n : "Ignore " + n + " (hide their messages)",
                            "Back to the list"});
     if (a == 0) { winOpen(n, WIN_QUERY, true); return; }
     if (a == 1) { winSwitch(w); uiInsertText(n); return; }
     if (a == 2) { winSwitch(w); ircHandleInput("/whois " + n); return; }
+    if (a == 3) { setIgnored(n, !ign); curMsg((ign ? "No longer ignoring " : "Now ignoring ") + n, C_EVENT); }
+  }
+}
+
+// ------------------------------------------------------------ ignore list
+void ignoreMenu() {
+  while (true) {
+    std::vector<String> l = ignoreList();
+    std::vector<String> it = l;
+    it.push_back("[ Ignore someone by nick ]");
+    int p = uiPickList("Ignored people (" + String(l.size()) + ")", it);
+    if (p < 0) return;
+    if (p == (int)l.size()) {
+      String n;
+      if (uiPrompt("Ignore", "Nick to ignore. Their messages, notices and joins are hidden.", n, false))
+        setIgnored(n, true);
+    } else if (confirm("Stop ignoring " + l[p] + "?", "Yes, stop ignoring")) {
+      setIgnored(l[p], false);
+    }
+  }
+}
+
+// ------------------------------------------------------------ quick replies
+void quickReplies() {
+  while (true) {
+    std::vector<String> q = quickLoad();
+    std::vector<String> it = q;
+    it.push_back("[ Add a new quick reply ]");
+    if (!q.empty()) it.push_back("[ Change or delete one ]");
+    String where = curWin == 0 ? String("(switch to a channel first)") : windows[curWin]->name;
+    int p = uiPickList("Send to " + where, it);
+    if (p < 0) return;
+    if (p < (int)q.size()) {
+      if (curWin == 0 && q[p][0] != '/') {
+        curMsg("Switch to a channel or private chat first.", C_ERROR);
+        return;
+      }
+      ircHandleInput(q[p]);
+      return;
+    }
+    if (p == (int)q.size()) {
+      if (q.size() >= 12) { uiPickList("Only 12 quick replies fit. Delete one first.", {"OK"}); continue; }
+      String v;
+      if (uiPrompt("New quick reply", "The text to send. It can also be a command, e.g. /away lunch", v, false) &&
+          v.length()) {
+        q.push_back(v);
+        quickSave(q);
+      }
+      continue;
+    }
+    int e = uiPickList("Change which one?", q);
+    if (e < 0) continue;
+    int a = uiPickList(q[e], {"Change the text", "Delete it", "Move it to the top", "Back"});
+    if (a == 0) {
+      String v = q[e];
+      if (uiPrompt("Change quick reply", "The text to send.", v, false) && v.length()) q[e] = v;
+    } else if (a == 1) {
+      q.erase(q.begin() + e);
+    } else if (a == 2) {
+      String v = q[e];
+      q.erase(q.begin() + e);
+      q.insert(q.begin(), v);
+    }
+    quickSave(q);
+  }
+}
+
+// ------------------------------------------------------------ saved logs
+static std::vector<String> listDir(const String &path, bool wantDirs) {
+  std::vector<String> out;
+  File d = SD.open(path);
+  if (!d || !d.isDirectory()) return out;
+  File e = d.openNextFile();
+  while (e && out.size() < 300) {
+    String n = e.name();
+    int sl = n.lastIndexOf('/');
+    if (sl >= 0) n = n.substring(sl + 1);
+    if (e.isDirectory() == wantDirs && n.length() && n[0] != '.') out.push_back(n);
+    e.close();
+    e = d.openNextFile();
+  }
+  d.close();
+  return out;
+}
+
+void logBrowser() {
+  logFlush(true);
+  if (!sdMount()) { uiPickList("No SD card found.", {"OK"}); return; }
+  std::vector<String> servers = listDir("/irclogs", true);
+  if (servers.empty()) {
+    uiPickList("No logs yet - turn on 'Log chats to SD card' in the menu.", {"OK"});
+    return;
+  }
+  std::sort(servers.begin(), servers.end());
+  while (true) {
+    String srv;
+    if (servers.size() == 1) {
+      srv = servers[0];
+    } else {
+      int p = uiPickList("Logs: which server?", servers);
+      if (p < 0) return;
+      srv = servers[p];
+    }
+    String dir = "/irclogs/" + srv;
+    std::vector<String> files = listDir(dir, false);
+    // newest day first, then by window name: "<window>_<YYYY-MM-DD>.log"
+    auto dayOf = [](const String &f) {
+      int u = f.lastIndexOf('_');
+      return u >= 0 ? f.substring(u + 1) : f;
+    };
+    std::sort(files.begin(), files.end(), [&](const String &a, const String &b) {
+      String da = dayOf(a), db = dayOf(b);
+      return da != db ? da > db : a < b;
+    });
+    std::vector<String> items;
+    for (auto &f : files) {
+      int u = f.lastIndexOf('_');
+      String day = dayOf(f);
+      if (day.endsWith(".log")) day.remove(day.length() - 4);
+      items.push_back(pad(day, 12) + (u > 0 ? f.substring(0, u) : f));
+    }
+    if (items.empty()) { uiPickList("No log files for " + srv, {"OK"}); return; }
+    int sel = 0;
+    while (true) {
+      int p = uiPickList("Logs: " + srv, items, sel);
+      if (p < 0) break;
+      sel = p;
+      File f = SD.open(dir + "/" + files[p], FILE_READ);
+      if (!f) continue;
+      const size_t MAXV = 32 * 1024;   // show the newest 32 KB of big files
+      size_t sz = f.size(), want = sz > MAXV ? MAXV : sz;
+      char *buf = (char *)malloc(want + 1);
+      if (!buf) { f.close(); uiPickList("Not enough memory to open that log.", {"OK"}); continue; }
+      f.seek(sz - want);
+      size_t n = f.read((uint8_t *)buf, want);
+      f.close();
+      size_t off = 0;
+      if (want < sz) while (off < n && buf[off] != '\n') off++;   // start at a whole line
+      uiTextViewer(items[p], buf + off, n - off);
+      free(buf);
+    }
+    if (servers.size() == 1) return;
   }
 }
 
@@ -194,7 +339,8 @@ static bool savedServers(const String &server, uint16_t port, bool tls) {
 // ------------------------------------------------------------ main menu
 enum {
   MI_SERVER, MI_TLS, MI_VERIFY, MI_PORT, MI_NICK, MI_CHANNELS, MI_SAVED, MI_FIND, MI_WINDOWS,
-  MI_CONNECT, MI_DISCONNECT, MI_JOINS, MI_LOG, MI_DIM, MI_BRIGHT, MI_TOUCH, MI_SETUP, MI_EXIT, MI_CLOSE
+  MI_QUICK, MI_CONNECT, MI_DISCONNECT, MI_JOINS, MI_IGNORE, MI_ALERT, MI_SOUND, MI_LOG, MI_LOGVIEW,
+  MI_DIM, MI_BRIGHT, MI_TOUCH, MI_SETUP, MI_EXIT, MI_CLOSE
 };
 
 void menuRun() {
@@ -215,10 +361,17 @@ void menuRun() {
     it.push_back("Saved servers...");
     it.push_back("Find channels to join...");
     it.push_back("Windows and people...");
+    it.push_back("Quick replies...");
     it.push_back(pending ? ">> Save and connect to the new server" : "Reconnect now");
     it.push_back("Disconnect");
     it.push_back(String("Join/part/quit lines: ") + (cfg.hideJoins ? "hidden" : "shown"));
+    it.push_back("Ignored people (" + String(ignoreList().size()) + ")...");
+    static const char *ALERTS[] = {"highlights + private msgs", "every message", "off"};
+    static const char *SOUNDS[] = {"off", "quiet", "loud"};
+    it.push_back(String("Alerts:       ") + ALERTS[cfg.alertLevel]);
+    it.push_back(String("Alert sound:  ") + SOUNDS[cfg.alertSound]);
     it.push_back(String("Log chats to SD card: ") + (cfg.logSd ? "on" : "off"));
+    it.push_back("Read saved logs...");
     it.push_back(String("Screen: ") + DIM_MODES[cfg.dimMode].label);
     it.push_back("Brightness:   " + String(cfg.brightness * 100 / 255) + "%");
     it.push_back("Calibrate touchscreen");
@@ -297,6 +450,32 @@ void menuRun() {
         winSwitch(0);
         ircHandleInput("/quit");
         return;
+      case MI_QUICK:
+        uiMarkAll();
+        quickReplies();
+        return;
+      case MI_IGNORE:
+        ignoreMenu();
+        break;
+      case MI_ALERT: {
+        int c = uiPickList("Wake the screen, light the LED and beep for",
+                           {"Highlights and private messages", "Every message", "Nothing (alerts off)"},
+                           cfg.alertLevel);
+        if (c >= 0) { cfg.alertLevel = c; cfgSave(); }
+        break;
+      }
+      case MI_SOUND: {
+        int c = uiPickList("Alert sound (Media I/O speaker)", {"Off", "Quiet", "Loud"}, cfg.alertSound);
+        if (c >= 0) {
+          cfg.alertSound = c;
+          cfgSave();
+          hwBeep(c);   // let them hear it
+        }
+        break;
+      }
+      case MI_LOGVIEW:
+        logBrowser();
+        break;
       case MI_JOINS:
         cfg.hideJoins = !cfg.hideJoins;
         cfgSave();

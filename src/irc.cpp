@@ -334,6 +334,8 @@ static void handle(const Msg &m) {
     return;
   }
 
+  if ((c == "PRIVMSG" || c == "NOTICE" || c == "INVITE") && !isMe(m.nick) && isIgnored(m.nick)) return;
+
   if (c == "PRIVMSG" || c == "NOTICE") {
     String target = m.p(0), text = m.p(1);
     bool notice = c == "NOTICE";
@@ -375,7 +377,7 @@ static void handle(const Msg &m) {
       int w = winFind(ch);
       if (w >= 0) {
         addNick(windows[w], m.nick);
-        if (!cfg.hideJoins) winAdd(w, "", "-> " + m.nick + " joined", C_DIM, C_DIM, 1);
+        if (!cfg.hideJoins && !isIgnored(m.nick)) winAdd(w, "", "-> " + m.nick + " joined", C_DIM, C_DIM, 1);
       }
     }
     return;
@@ -391,7 +393,7 @@ static void handle(const Msg &m) {
       winAdd(w, "", "You left " + ch, C_EVENT, C_EVENT, 1);
     } else {
       removeNick(windows[w], m.nick);
-      if (!cfg.hideJoins) winAdd(w, "", "<- " + m.nick + " left" + (why.length() ? " (" + why + ")" : String("")), C_DIM, C_DIM, 1);
+      if (!cfg.hideJoins && !isIgnored(m.nick)) winAdd(w, "", "<- " + m.nick + " left" + (why.length() ? " (" + why + ")" : String("")), C_DIM, C_DIM, 1);
     }
     return;
   }
@@ -417,7 +419,7 @@ static void handle(const Msg &m) {
       Window *w = windows[i];
       bool hit = (w->type == WIN_CHANNEL && removeNick(w, m.nick)) ||
                  (w->type == WIN_QUERY && strIEq(w->name, m.nick));
-      if (hit && !cfg.hideJoins) winAdd(i, "", "<- " + m.nick + " quit" + (why.length() ? " (" + why + ")" : String("")), C_DIM, C_DIM, 1);
+      if (hit && !cfg.hideJoins && !isIgnored(m.nick)) winAdd(i, "", "<- " + m.nick + " quit" + (why.length() ? " (" + why + ")" : String("")), C_DIM, C_DIM, 1);
     }
     return;
   }
@@ -634,6 +636,8 @@ static void showHelp() {
     "/win N   /clear   /set [key value]   /setup   /bright N",
     "/exit (back to launcher)   /reboot   /menu   /touchcal",
     "/list [text] = find channels   /windows = window list",
+    "/ignore [nick]   /unignore nick   /logs   /quick",
+    "Tap the input line = quick replies",
     "Tap the screen or Fn+MIC = menu. Tap the top bar = windows",
     "BOOT button, Fn+. or Fn+# = /",
     "Keys: Fn+1..0 or Alt+1..0 = window N, D-pad L/R = prev/next",
@@ -842,6 +846,21 @@ void ircHandleInput(const String &lineIn) {
     }
     if (cmd == "reboot" || cmd == "restart") { logFlush(true); ESP.restart(); return; }
     if (cmd == "list") { ircStartList(rest); return; }
+    if (cmd == "ignore" || cmd == "unignore") {
+      bool on = cmd == "ignore";
+      if (!a1.length()) {
+        auto l = ignoreList();
+        if (l.empty()) curMsg("Nobody is ignored.", C_EVENT);
+        for (auto &n : l) curMsg("Ignoring " + n, C_EVENT);
+        return;
+      }
+      curMsg(setIgnored(a1, on) ? (on ? "Now ignoring " : "No longer ignoring ") + a1
+                                : a1 + (on ? " was already ignored" : " wasn't ignored"),
+             C_EVENT);
+      return;
+    }
+    if (cmd == "logs") { logBrowser(); return; }
+    if (cmd == "quick") { quickReplies(); return; }
     if (cmd == "windows") { windowPicker(); return; }
     if (cmd == "menu") { menuRun(); return; }
     if (cmd == "touchcal") { uiTouchCalibrate(); return; }
