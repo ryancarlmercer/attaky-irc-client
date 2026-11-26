@@ -1,0 +1,38 @@
+# DeckIRC settings. Copy to the root of the SD card as "irc.cfg".
+# On the next start DeckIRC imports it, saves it on the deck, and renames the
+# file to irc.cfg.done (so your WiFi password isn't left in an active config).
+# Every value can also be set on the deck with the setup wizard (/setup) or /set.
+
+ssid=MyWifiNetwork
+password=my-wifi-password
+
+server=irc.libera.chat
+port=6697
+tls=yes
+
+nick=deckuser
+user=deck
+realname=Attaky Cyber Deck
+
+# optional
+server_password=
+nickserv_password=
+
+# comma separated channels to join on connect
+channels=#attaky,#cyberdeck
+
+# POSIX timezone string for timestamps (US Eastern shown)
+tz=EST5EDT,M3.2.0,M11.1.0
+
+# backlight 10..255
+brightness=200
+
+# check TLS certificates (only matters with tls=yes)
+tls_verify=yes
+# hide join/part/quit lines
+hide_joins=no
+# write chat logs to /irclogs on the SD card
+log=no
+# screen when idle: 0 never, 1 dim 30s/off 2min, 2 dim 1min/off 5min,
+# 3 dim 2min/off 10min, 4 dim 5min/never off
+dim=2
